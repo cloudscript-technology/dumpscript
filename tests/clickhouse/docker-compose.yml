@@ -39,7 +39,7 @@ services:
       context: ../../docker
       dockerfile: Dockerfile.dump
       args:
-        ALPINE_VERSION: edge
+        ALPINE_VERSION: "3.25"
     depends_on:
       clickhouse:
         condition: service_healthy

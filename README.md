@@ -173,7 +173,7 @@ docker run --rm \
   -e S3_PREFIX=postgresql-dumps \
   -e PERIODICITY=daily \
   -e RETENTION_DAYS=7 \
-  ghcr.io/cloudscript-technology/dumpscript:latest
+  ghcr.io/cloudscript-technology/dumpscript:vX.Y.Z-alpine-3-25
 
 # MySQL 8.0 weekly dump to S3
 docker run --rm \
@@ -188,7 +188,7 @@ docker run --rm \
   -e S3_PREFIX=mysql-dumps \
   -e PERIODICITY=weekly \
   -e RETENTION_DAYS=7 \
-  ghcr.io/cloudscript-technology/dumpscript:latest
+  ghcr.io/cloudscript-technology/dumpscript:vX.Y.Z-alpine-3-25
 
 # MariaDB 11.4 daily dump to S3 (mariadb-dump)
 docker run --rm \
@@ -203,7 +203,7 @@ docker run --rm \
   -e S3_PREFIX=mariadb-dumps \
   -e PERIODICITY=daily \
   -e RETENTION_DAYS=7 \
-  ghcr.io/cloudscript-technology/dumpscript:latest
+  ghcr.io/cloudscript-technology/dumpscript:vX.Y.Z-alpine-3-25
 
 # MySQL 5.7 daily dump to S3
 docker run --rm \
@@ -218,7 +218,7 @@ docker run --rm \
   -e S3_PREFIX=mysql57-dumps \
   -e PERIODICITY=daily \
   -e RETENTION_DAYS=7 \
-  ghcr.io/cloudscript-technology/dumpscript:latest
+  ghcr.io/cloudscript-technology/dumpscript:vX.Y.Z-alpine-3-25
 
 # MongoDB daily dump to S3
 docker run --rm \
@@ -234,7 +234,7 @@ docker run --rm \
   -e S3_PREFIX=mongodb-dumps \
   -e PERIODICITY=daily \
   -e RETENTION_DAYS=7 \
-  ghcr.io/cloudscript-technology/dumpscript:latest
+  ghcr.io/cloudscript-technology/dumpscript:vX.Y.Z-alpine-3-25
 
 # ClickHouse daily backup to GCS (S3-compatible API, HMAC key) - runs on the server
 docker run --rm \
@@ -252,7 +252,7 @@ docker run --rm \
   -e S3_PREFIX=clickhouse/analytics \
   -e PERIODICITY=daily \
   -e RETENTION_DAYS=7 \
-  ghcr.io/cloudscript-technology/dumpscript:latest
+  ghcr.io/cloudscript-technology/dumpscript:vX.Y.Z-alpine-3-25
 
 # S3-compatible storage (MinIO)
 docker run --rm \
@@ -270,7 +270,7 @@ docker run --rm \
   -e S3_PREFIX=postgresql-dumps \
   -e PERIODICITY=daily \
   -e RETENTION_DAYS=7 \
-  ghcr.io/cloudscript-technology/dumpscript:latest
+  ghcr.io/cloudscript-technology/dumpscript:vX.Y.Z-alpine-3-25
 ```
 
 #### Azure Blob Storage Backend
@@ -291,7 +291,7 @@ docker run --rm \
   -e AZURE_STORAGE_PREFIX=postgresql-dumps \
   -e PERIODICITY=daily \
   -e RETENTION_DAYS=7 \
-  ghcr.io/cloudscript-technology/dumpscript:latest
+  ghcr.io/cloudscript-technology/dumpscript:vX.Y.Z-alpine-3-25
 
 # MySQL 8.0 daily dump to Azure Blob Storage (with SAS token)
 docker run --rm \
@@ -308,7 +308,7 @@ docker run --rm \
   -e AZURE_STORAGE_PREFIX=mysql-dumps \
   -e PERIODICITY=daily \
   -e RETENTION_DAYS=7 \
-  ghcr.io/cloudscript-technology/dumpscript:latest
+  ghcr.io/cloudscript-technology/dumpscript:vX.Y.Z-alpine-3-25
 
 # MongoDB daily dump to Azure Blob Storage
 docker run --rm \
@@ -326,7 +326,7 @@ docker run --rm \
   -e AZURE_STORAGE_PREFIX=mongodb-dumps \
   -e PERIODICITY=daily \
   -e RETENTION_DAYS=7 \
-  ghcr.io/cloudscript-technology/dumpscript:latest
+  ghcr.io/cloudscript-technology/dumpscript:vX.Y.Z-alpine-3-25
 ```
 
 ### Helm Chart Examples
