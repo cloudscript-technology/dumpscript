@@ -76,7 +76,7 @@ while read -r line; do
     [ -z "$file_path" ] && continue
     # Only process backup objects: .sql(.gz), .archive(.gz) or ClickHouse tar archives (.tar, .tar.gz, .tar.zst)
     if [[ ! "$file_path" =~ \.(sql|archive)(\.gz)?$ ]] && [[ ! "$file_path" =~ \.(tar|tar\.gz|tar\.zst|tgz|tzst)$ ]]; then
-        echo "[DEBUG] Skipping non-backup entry: $file_path"
+        [[ "$file_path" == *.sha256 ]] || echo "[DEBUG] Skipping non-backup entry: $file_path"
         continue
     fi
     # Extract backup date from path using regex
@@ -98,6 +98,8 @@ while read -r line; do
         echo "[DEBUG] $backup_date < $CUTOFF_DATE: will remove"
         echo "Removing $DISPLAY_FILE (backup date: $backup_date)"
         storage_delete "$file_path"
+        # SHA-256 sidecar (absent on dumps taken before it existed)
+        storage_delete "${file_path}.sha256" >/dev/null 2>&1 || true
     else
         echo "[DEBUG] $backup_date >= $CUTOFF_DATE: keeping"
     fi

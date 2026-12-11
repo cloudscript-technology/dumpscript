@@ -36,7 +36,8 @@ send_failure_notification() {
     # Prepare context data
     local env_info=""
     append_env_info "Database Type" "$DB_TYPE"
-    append_env_info "Database Host" "$DB_HOST"
+    # Internal hostnames stay out of Slack unless SLACK_INCLUDE_DB_HOST=true
+    [ "${SLACK_INCLUDE_DB_HOST:-false}" = "true" ] && append_env_info "Database Host" "$DB_HOST"
     append_env_info "Database Name" "$DB_NAME"
     append_env_info "Backup Frequency" "$PERIODICITY"
     append_env_info "S3 Bucket" "$S3_BUCKET"
@@ -109,7 +110,8 @@ send_success_notification() {
     # Prepare context data
     local env_info=""
     append_env_info "Database Type" "$DB_TYPE"
-    append_env_info "Database Host" "$DB_HOST"
+    # Internal hostnames stay out of Slack unless SLACK_INCLUDE_DB_HOST=true
+    [ "${SLACK_INCLUDE_DB_HOST:-false}" = "true" ] && append_env_info "Database Host" "$DB_HOST"
     append_env_info "Database Name" "$DB_NAME"
     append_env_info "Backup Frequency" "$PERIODICITY"
     
