@@ -26,6 +26,8 @@
 #   STORAGE_UPLOAD_CUTOFF - Threshold for multipart upload (default: "200M")
 #   STORAGE_CHUNK_SIZE - Chunk size for multipart upload (default: "100M")
 #   STORAGE_UPLOAD_CONCURRENCY - Parallel upload threads (default: "4")
+#   S3_SSE - Server-side encryption for uploads: "AES256" or "aws:kms" (default: bucket default)
+#   S3_SSE_KMS_KEY_ID - KMS key ARN/ID when S3_SSE=aws:kms (default: AWS managed key)
 
 # Configuration
 STORAGE_MAX_RETRIES=3
@@ -165,6 +167,14 @@ _storage_upload_flags() {
             echo "--s3-upload-concurrency=$STORAGE_UPLOAD_CONCURRENCY"
             if [ -n "${S3_STORAGE_CLASS:-}" ]; then
                 echo "--s3-storage-class=${S3_STORAGE_CLASS}"
+            fi
+            # Server-side encryption requested explicitly instead of relying on the bucket default:
+            # S3_SSE=AES256 or aws:kms (+ S3_SSE_KMS_KEY_ID for a customer managed key)
+            if [ -n "${S3_SSE:-}" ]; then
+                echo "--s3-server-side-encryption=${S3_SSE}"
+            fi
+            if [ -n "${S3_SSE_KMS_KEY_ID:-}" ]; then
+                echo "--s3-sse-kms-key-id=${S3_SSE_KMS_KEY_ID}"
             fi
             ;;
         azure)
@@ -391,4 +401,58 @@ storage_display_path() {
         s3)    echo "s3://${S3_BUCKET}/${relative_path}" ;;
         azure) echo "azure://${AZURE_STORAGE_CONTAINER}/${relative_path}" ;;
     esac
+}
+
+# ---------------------------------------------------------------------------
+# Integrity: SHA-256 sidecar (<object>.sha256) next to every dump
+# ---------------------------------------------------------------------------
+
+# Upload "<sha256>  <file name>" as <remote_relative_path>.sha256
+# Usage: storage_upload_checksum <local_file> <remote_relative_path>
+storage_upload_checksum() {
+    local file_path="$1"
+    local remote_path="$2"
+    local sidecar="${file_path}.sha256"
+
+    if ! sha256sum "$file_path" | awk -v n="${file_path##*/}" '{print $1 "  " n}' > "$sidecar"; then
+        storage_log "ERROR: Unable to compute SHA-256 of $file_path"
+        rm -f "$sidecar"
+        return 1
+    fi
+    storage_log "SHA-256: $(awk '{print $1}' "$sidecar")"
+    if ! storage_upload "$sidecar" "${remote_path}.sha256"; then
+        rm -f "$sidecar"
+        return 1
+    fi
+    rm -f "$sidecar"
+}
+
+# Verify a downloaded dump against <remote_relative_path>.sha256.
+# Returns 0 = verified, 1 = mismatch or error, 2 = no sidecar in the storage (dumps taken before it existed)
+# Usage: storage_verify_checksum <remote_relative_path> <local_file>
+storage_verify_checksum() {
+    local remote_path="$1"
+    local local_file="$2"
+    local sidecar="${local_file}.sha256"
+    local expected actual
+
+    # rclone copyto exits 0 when the source object does not exist: check the local file too
+    rm -f "$sidecar"
+    if ! storage_download "${remote_path}.sha256" "$sidecar" >/dev/null 2>&1 || [ ! -s "$sidecar" ]; then
+        rm -f "$sidecar"
+        return 2
+    fi
+    expected=$(awk 'NR==1 {print $1}' "$sidecar")
+    rm -f "$sidecar"
+    if ! [[ "$expected" =~ ^[0-9a-f]{64}$ ]]; then
+        storage_log "ERROR: Malformed checksum file ${remote_path}.sha256"
+        return 1
+    fi
+    actual=$(sha256sum "$local_file" | awk '{print $1}')
+    if [ "$actual" != "$expected" ]; then
+        storage_log "ERROR: SHA-256 mismatch for $remote_path (expected $expected, got $actual)"
+        return 1
+    fi
+    storage_log "SHA-256 verified: $actual"
+    return 0
 }

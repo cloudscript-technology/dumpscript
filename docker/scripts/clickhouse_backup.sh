@@ -127,6 +127,7 @@ if [ "$CLICKHOUSE_SECURE" = "true" ]; then
 else
     CH_SCHEME="http"
     CH_PORT="${DB_PORT:-8123}"
+    echo "[WARN] CLICKHOUSE_SECURE is not true: the ClickHouse password and the storage keys of the BACKUP statement travel unencrypted over HTTP. Use CLICKHOUSE_SECURE=true (port 8443 + CLICKHOUSE_CA_CERT), or CLICKHOUSE_USE_SERVER_CREDENTIALS=true so no storage key leaves the job."
 fi
 CH_URL="${CH_SCHEME}://${DB_HOST}:${CH_PORT}/"
 
