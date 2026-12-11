@@ -2,7 +2,7 @@
 set -e
 
 # Entrypoint for the dump container
-# Installs necessary clients dynamically and executes the dump
+# Selects the database client (installed at build time) and executes the dump
 
 # Function to notify failures in Slack
 notify_failure() {
@@ -46,9 +46,9 @@ elif [ "$DB_TYPE" = "mysql" ]; then
 elif [ "$DB_TYPE" = "mariadb" ]; then
   echo "[DEBUG] MARIADB_VERSION: ${MARIADB_VERSION:-11.4}"
 elif [ "$DB_TYPE" = "mongodb" ]; then
-  echo "[DEBUG] MongoDB tools will be installed"
+  echo "[DEBUG] MongoDB tools bundled in the image"
 elif [ "$DB_TYPE" = "clickhouse" ]; then
-  echo "[DEBUG] ClickHouse: server-side BACKUP over HTTP (curl), no client to install"
+  echo "[DEBUG] ClickHouse: server-side BACKUP over HTTP (curl), no client needed"
 fi
 
 # Validate required variables
@@ -59,44 +59,47 @@ if [ -z "$DB_TYPE" ]; then
     exit 1
 fi
 
-# Install database clients
-echo "Installing database clients..."
-/usr/local/bin/install_db_clients.sh
+# Select the database client (installed at build time; nothing is installed at runtime)
+. /usr/local/bin/db_clients.sh
+if ! select_db_client; then
+    notify_failure "Database client selection failed for DB_TYPE=$DB_TYPE" "Check DB_TYPE / *_VERSION and the image variant"
+    exit 1
+fi
 
-# Check if clients were installed correctly
+# Check the client is available
 case "$DB_TYPE" in
     "postgresql")
         if ! command -v pg_dump &> /dev/null; then
-            error_msg="pg_dump not found after installation"
+            error_msg="pg_dump not found in the image"
             echo "Error: $error_msg"
-            notify_failure "$error_msg" "PostgreSQL client installation failed"
+            notify_failure "$error_msg" "PostgreSQL client not available"
             exit 1
         fi
         echo "PostgreSQL client version: $(pg_dump --version)"
         ;;
     "mysql")
         if ! command -v mysqldump &> /dev/null; then
-            error_msg="mysqldump not found after installation"
+            error_msg="mysqldump not found in the image"
             echo "Error: $error_msg"
-            notify_failure "$error_msg" "MySQL client installation failed"
+            notify_failure "$error_msg" "MySQL client not available"
             exit 1
         fi
         echo "MySQL client version: $(mysqldump --version)"
         ;;
     "mariadb")
         if ! command -v mariadb-dump &> /dev/null; then
-            error_msg="mariadb-dump not found after installation"
+            error_msg="mariadb-dump not found in the image"
             echo "Error: $error_msg"
-            notify_failure "$error_msg" "MariaDB client installation failed"
+            notify_failure "$error_msg" "MariaDB client not available"
             exit 1
         fi
         echo "MariaDB client version: $(mariadb-dump --version)"
         ;;
     "mongodb")
         if ! command -v mongodump &> /dev/null; then
-            error_msg="mongodump not found after installation"
+            error_msg="mongodump not found in the image"
             echo "Error: $error_msg"
-            notify_failure "$error_msg" "MongoDB tools installation failed"
+            notify_failure "$error_msg" "MongoDB tools not available"
             exit 1
         fi
         echo "MongoDB tools version: $(mongodump --version | head -n 1)"
@@ -112,7 +115,7 @@ case "$DB_TYPE" in
         ;;
 esac
 
-echo "Database clients installed successfully!"
+echo "Database client ready"
 echo "=== Starting Database Dump ==="
 
 # Execute the dump script (as a child: retention only runs after a SUCCESSFUL dump, so a broken

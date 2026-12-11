@@ -27,20 +27,6 @@ if ! storage_validate_config; then
     exit 0
 fi
 
-# Source AWS utilities and assume role (S3 backend only)
-if [ "$(storage_get_backend)" = "s3" ]; then
-    if [ -f "/usr/local/bin/aws_role_utils.sh" ]; then
-        . /usr/local/bin/aws_role_utils.sh
-        assume_aws_role || true
-    fi
-
-    # Optional: validate identity for troubleshooting
-    if command -v aws >/dev/null 2>&1; then
-        AWS_EFFECTIVE_REGION="${AWS_REGION:-${AWS_DEFAULT_REGION:-us-east-1}}"
-        aws sts get-caller-identity --region "$AWS_EFFECTIVE_REGION" >/dev/null 2>&1 || echo "[WARN] Unable to validate AWS identity (sts get-caller-identity)"
-    fi
-fi
-
 # Determine prefix and backup path
 STORAGE_PREFIX=$(storage_get_prefix)
 
