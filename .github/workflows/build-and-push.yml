@@ -1,5 +1,10 @@
 name: Build and Push Docker Images
 
+# Release flow: compute the next version -> build + scan every variant (blocking, nothing is pushed yet)
+# -> push the multi-arch images (only after every scan passed) -> tag + GitHub release.
+# The weekly schedule rebuilds the images so Alpine/package security fixes reach a new patch tag even
+# when the code did not change.
+
 on:
   push:
     branches: [main]
@@ -7,227 +12,192 @@ on:
       - "examples/**"
       - "README.md"
       - "LICENSE"
+  schedule:
+    - cron: "0 6 * * 1" # Mondays 06:00 UTC: security rebuild
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: release
+  cancel-in-progress: false
 
 env:
   REGISTRY: ghcr.io
   IMAGE_NAME: ${{ github.repository }}
+  # aquasec/trivy:0.76.2, pinned by digest (tags are mutable)
+  TRIVY_IMAGE: aquasec/trivy@sha256:8f6bb947dbc528902e11f2f5be52f7b519f6a39d5d148f41166f2040499768fb
 
 jobs:
-  create-release:
+  version:
     runs-on: ubuntu-latest
     permissions:
-      contents: write
+      contents: read
     outputs:
       version: ${{ steps.version.outputs.version }}
       tag: ${{ steps.version.outputs.tag }}
-
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
+          persist-credentials: false
 
       - name: Calculate version
         id: version
         run: |
-          # Get the latest tag, or start with v0.0.0 if no tags exist
+          # Latest tag, or v0.0.0 if there is none; the next release is always a patch bump
           LATEST_TAG=$(git describe --tags --abbrev=0 2>/dev/null || echo "v0.0.0")
-          echo "Latest tag: $LATEST_TAG"
-
-          # Remove 'v' prefix and split version
           VERSION=${LATEST_TAG#v}
           IFS='.' read -r MAJOR MINOR PATCH <<< "$VERSION"
+          NEW_VERSION="$MAJOR.$MINOR.$((PATCH + 1))"
+          echo "Latest tag: $LATEST_TAG -> new version: v$NEW_VERSION"
+          echo "version=$NEW_VERSION" >> "$GITHUB_OUTPUT"
+          echo "tag=v$NEW_VERSION" >> "$GITHUB_OUTPUT"
 
-          # Increment patch version
-          PATCH=$((PATCH + 1))
-          NEW_VERSION="$MAJOR.$MINOR.$PATCH"
-          NEW_TAG="v$NEW_VERSION"
-
-          echo "New version: $NEW_VERSION"
-          echo "New tag: $NEW_TAG"
-
-          echo "version=$NEW_VERSION" >> $GITHUB_OUTPUT
-          echo "tag=$NEW_TAG" >> $GITHUB_OUTPUT
-
-      - name: Create tag
-        run: |
-          git config --local user.email "jonathan.schmitt@cloudscript.com.br"
-          git config --local user.name "jonathanschmittcs"
-          git tag ${{ steps.version.outputs.tag }}
-          git push origin ${{ steps.version.outputs.tag }}
-
-      - name: Generate changelog
-        id: changelog
-        run: |
-          # Get commits since last tag
-          LATEST_TAG=$(git describe --tags --abbrev=0 HEAD~1 2>/dev/null || git rev-list --max-parents=0 HEAD)
-
-          echo "## What's Changed" > changelog.md
-          echo "" >> changelog.md
-
-          # Get commit messages since last tag
-          git log ${LATEST_TAG}..HEAD --pretty=format:"- %s (%h)" --no-merges >> changelog.md || echo "- Initial release" >> changelog.md
-
-      - name: Create Release
-        uses: softprops/action-gh-release@v2
+  # Same Dockerfile/args as the published image, amd64 only, loaded into the daemon and scanned.
+  # cache-to fills the GHA cache that the publish job reuses, so the pushed amd64 image has the same layers.
+  build-and-scan:
+    needs: version
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - variant: alpine-3-25
+            alpine: "3.25"
+          - variant: alpine-3-23
+            alpine: "3.23"
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          tag_name: ${{ steps.version.outputs.tag }}
-          name: Release ${{ steps.version.outputs.tag }}
-          body_path: changelog.md
-          draft: false
-          prerelease: false
+          persist-credentials: false
 
-  build-and-push:
-    needs: create-release
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Build image (no push)
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: ./docker
+          file: ./docker/Dockerfile.dump
+          platforms: linux/amd64
+          push: false
+          load: true
+          build-args: |
+            ALPINE_VERSION=${{ matrix.alpine }}
+          tags: dumpscript:candidate-${{ matrix.variant }}
+          cache-from: type=gha,scope=${{ matrix.variant }}
+          cache-to: type=gha,scope=${{ matrix.variant }},mode=max
+
+      # Blocking: fails on any HIGH/CRITICAL with an available fix, and on secrets baked into a layer
+      - name: Scan image (Trivy)
+        run: |
+          docker run --rm -v /var/run/docker.sock:/var/run/docker.sock \
+            "$TRIVY_IMAGE" image --scanners vuln,secret --ignore-unfixed --severity HIGH,CRITICAL \
+            --exit-code 1 --no-progress --format table "dumpscript:candidate-${{ matrix.variant }}"
+
+  publish:
+    needs: [version, build-and-scan]
     runs-on: ubuntu-latest
     permissions:
       contents: read
       packages: write
       id-token: write
       attestations: write
-
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - variant: alpine-3-25
+            alpine: "3.25"
+          - variant: alpine-3-23
+            alpine: "3.23"
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ needs.create-release.outputs.tag }}
+          persist-credentials: false
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
       - name: Log in to Container Registry
-        uses: docker/login-action@v3
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ${{ env.REGISTRY }}
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Extract metadata for Alpine 3.21
-        id: meta-alpine-3-21
-        uses: docker/metadata-action@v5
-        with:
-          images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
-          tags: |
-            type=raw,value=latest
-            type=raw,value=${{ needs.create-release.outputs.version }}-alpine-3-21
-            type=raw,value=${{ needs.create-release.outputs.tag }}-alpine-3-21
-
-      - name: Extract metadata for Alpine 3.20
-        id: meta-alpine-3-20
-        uses: docker/metadata-action@v5
-        with:
-          images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
-          tags: |
-            type=raw,value=${{ needs.create-release.outputs.version }}-alpine-3-20
-            type=raw,value=${{ needs.create-release.outputs.tag }}-alpine-3-20
-
-      - name: Extract metadata for Alpine edge
-        id: meta-alpine-edge
-        uses: docker/metadata-action@v5
-        with:
-          images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
-          tags: |
-            type=raw,value=alpine-edge
-            type=raw,value=${{ needs.create-release.outputs.version }}-alpine-edge
-            type=raw,value=${{ needs.create-release.outputs.tag }}-alpine-edge
-
-      - name: Build and push Docker image to Alpine 3.21
-        id: build_alpine_3_21
-        uses: docker/build-push-action@v6
+      # Immutable tags only (no `latest`, no floating variant tag): consumers pin <tag>-<variant>
+      - name: Build and push
+        id: build
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: ./docker
           file: ./docker/Dockerfile.dump
           platforms: linux/amd64,linux/arm64
           push: true
           build-args: |
-            ALPINE_VERSION=3.21
-          tags: ${{ steps.meta-alpine-3-21.outputs.tags }}
-          labels: ${{ steps.meta-alpine-3-21.outputs.labels }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+            ALPINE_VERSION=${{ matrix.alpine }}
+          tags: |
+            ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:${{ needs.version.outputs.tag }}-${{ matrix.variant }}
+            ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:${{ needs.version.outputs.version }}-${{ matrix.variant }}
+          labels: |
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.version=${{ needs.version.outputs.tag }}-${{ matrix.variant }}
+          cache-from: type=gha,scope=${{ matrix.variant }}
 
-      - name: Build and push Docker image to Alpine 3.20
-        id: build_alpine_3_20
-        uses: docker/build-push-action@v6
-        with:
-          context: ./docker
-          file: ./docker/Dockerfile.dump
-          platforms: linux/amd64,linux/arm64
-          push: true
-          build-args: |
-            ALPINE_VERSION=3.20
-          tags: ${{ steps.meta-alpine-3-20.outputs.tags }}
-          labels: ${{ steps.meta-alpine-3-20.outputs.labels }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
-
-      - name: Build and push Docker image to Alpine edge
-        id: build_alpine_edge
-        uses: docker/build-push-action@v6
-        with:
-          context: ./docker
-          file: ./docker/Dockerfile.dump
-          platforms: linux/amd64,linux/arm64
-          push: true
-          build-args: |
-            ALPINE_VERSION=edge@sha256:020dfcbaaf4cc1078bf2d9c7ba31a8466e334061dcd2f248001d68f79e52c000
-          tags: ${{ steps.meta-alpine-edge.outputs.tags }}
-          labels: ${{ steps.meta-alpine-edge.outputs.labels }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
-
-      - name: Generate artifact attestation for Alpine 3.21
-        uses: actions/attest-build-provenance@v2
+      - name: Generate artifact attestation
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-name: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
-          subject-digest: ${{ steps.build_alpine_3_21.outputs.digest }}
+          subject-digest: ${{ steps.build.outputs.digest }}
           push-to-registry: true
 
-      - name: Generate artifact attestation for Alpine 3.20
-        uses: actions/attest-build-provenance@v2
-        with:
-          subject-name: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
-          subject-digest: ${{ steps.build_alpine_3_20.outputs.digest }}
-          push-to-registry: true
-
-      - name: Generate artifact attestation for Alpine edge
-        uses: actions/attest-build-provenance@v2
-        with:
-          subject-name: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
-          subject-digest: ${{ steps.build_alpine_edge.outputs.digest }}
-          push-to-registry: true
-
-  # Scan de imagem no mesmo padrão dos outros projetos (aquasec/trivy:0.58.1, --scanners vuln,
-  # --ignore-unfixed, HIGH/CRITICAL). BLOQUEANTE: o workflow falha se houver CVE com fix em qualquer variante.
-  image-scan:
-    needs: [create-release, build-and-push]
+  # Tag + release only after every image is published, so a tag always has its images
+  release:
+    needs: [version, publish]
     runs-on: ubuntu-latest
     permissions:
-      contents: read
-      packages: read
-    strategy:
-      fail-fast: false
-      matrix:
-        variant: [alpine-3-21, alpine-3-20, alpine-edge]
-    container:
-      image: aquasec/trivy:0.58.1
-      options: --entrypoint ""
-    env:
-      TRIVY_CACHE_DIR: .trivycache
-      TRIVY_NO_PROGRESS: "true"
-      TRIVY_USERNAME: ${{ github.actor }}
-      TRIVY_PASSWORD: ${{ secrets.GITHUB_TOKEN }}
+      contents: write
     steps:
-      - name: Trivy DB cache
-        uses: actions/cache@v4
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          path: .trivycache
-          key: trivy-db-dumpscript-${{ github.run_id }}
-          restore-keys: trivy-db-dumpscript-
+          fetch-depth: 0
+          persist-credentials: false
 
-      - name: Scan image (Trivy)
+      - name: Generate changelog
         run: |
-          IMAGE="${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:${{ needs.create-release.outputs.tag }}-${{ matrix.variant }}"
-          echo "──────── Trivy scan: ${IMAGE} ────────"
-          trivy image --scanners vuln --ignore-unfixed --severity HIGH,CRITICAL \
-            --exit-code 1 --format table "${IMAGE}"
+          PREV_TAG=$(git describe --tags --abbrev=0 2>/dev/null || git rev-list --max-parents=0 HEAD)
+          {
+            echo "## What's Changed"
+            echo ""
+            CHANGES=$(git log "${PREV_TAG}..HEAD" --pretty=format:"- %s (%h)" --no-merges)
+            if [ -n "$CHANGES" ]; then
+              echo "$CHANGES"
+            else
+              echo "- Security rebuild (base image and packages refreshed, no code changes)"
+            fi
+            echo ""
+            echo "## Images"
+            echo ""
+            for v in alpine-3-25 alpine-3-23; do
+              echo "- \`${REGISTRY}/${IMAGE_NAME}:${TAG}-${v}\`"
+            done
+          } > changelog.md
+        env:
+          TAG: ${{ needs.version.outputs.tag }}
+
+      # gh CLI instead of a third-party action in the only job with contents: write
+      - name: Create tag and release
+        run: |
+          gh release create "$TAG" --target "$GITHUB_SHA" --title "Release $TAG" --notes-file changelog.md
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.version.outputs.tag }}

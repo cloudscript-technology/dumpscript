@@ -117,7 +117,7 @@ docker run --rm \
   -e S3_PREFIX=test-dumps \
   -e PERIODICITY=daily \
   -e RETENTION_DAYS=7 \
-  ghcr.io/cloudscript-technology/dumpscript:latest
+  ghcr.io/cloudscript-technology/dumpscript:vX.Y.Z-alpine-3-25
 ```
 
 ## Success Logs
