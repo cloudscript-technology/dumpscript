@@ -125,6 +125,53 @@ echo "[DEBUG] Container/Bucket: $(storage_get_container)"
 echo "[DEBUG] Prefix: $(storage_get_prefix)"
 echo "[DEBUG] PERIODICITY: $PERIODICITY"
 
+# Transport encryption to the database server.
+# DB_TLS_MODE: disable | prefer (default, unchanged behaviour) | require | verify-ca | verify-full
+# DB_TLS_CA_FILE: CA bundle (mounted file) to verify the server certificate
+DB_TLS_MODE="${DB_TLS_MODE:-prefer}"
+DB_TLS_ARGS=""
+case "$DB_TLS_MODE" in
+  disable|prefer|require|verify-ca|verify-full) ;;
+  *)
+    error_msg="DB_TLS_MODE must be disable, prefer, require, verify-ca or verify-full, received: $DB_TLS_MODE"
+    echo "Error: $error_msg"
+    notify_failure "$error_msg" "Configuration validation failed"
+    exit 1
+    ;;
+esac
+if [ -n "${DB_TLS_CA_FILE:-}" ] && [ ! -r "$DB_TLS_CA_FILE" ]; then
+  error_msg="DB_TLS_CA_FILE is not readable: $DB_TLS_CA_FILE"
+  echo "Error: $error_msg"
+  notify_failure "$error_msg" "Configuration validation failed"
+  exit 1
+fi
+case "$DB_TYPE" in
+  postgresql)
+    export PGSSLMODE="$DB_TLS_MODE"
+    [ -n "${DB_TLS_CA_FILE:-}" ] && export PGSSLROOTCERT="$DB_TLS_CA_FILE"
+    ;;
+  mysql|mariadb)
+    case "$DB_TLS_MODE" in
+      disable) DB_TLS_ARGS="--skip-ssl" ;;
+      require) DB_TLS_ARGS="--ssl --skip-ssl-verify-server-cert" ;;
+      verify-ca|verify-full) DB_TLS_ARGS="--ssl --ssl-verify-server-cert" ;;
+    esac
+    [ -n "${DB_TLS_CA_FILE:-}" ] && [ "$DB_TLS_MODE" != "disable" ] && DB_TLS_ARGS="$DB_TLS_ARGS --ssl-ca=$DB_TLS_CA_FILE"
+    ;;
+  mongodb)
+    case "$DB_TLS_MODE" in
+      # mongodb-tools: --tlsInsecure skips certificate and hostname checks (no CA-only mode)
+      require) DB_TLS_ARGS="--ssl --tlsInsecure" ;;
+      verify-ca|verify-full) DB_TLS_ARGS="--ssl" ;;
+    esac
+    [ -n "${DB_TLS_CA_FILE:-}" ] && [ -n "$DB_TLS_ARGS" ] && DB_TLS_ARGS="$DB_TLS_ARGS --sslCAFile=$DB_TLS_CA_FILE"
+    ;;
+esac
+if [ "$DB_TLS_MODE" = "disable" ] || [ "$DB_TLS_MODE" = "prefer" ]; then
+  echo "[WARN] DB_TLS_MODE=$DB_TLS_MODE: the database connection may be unencrypted (credentials and data in clear text). Use DB_TLS_MODE=verify-full (+ DB_TLS_CA_FILE) when the server supports TLS."
+fi
+echo "[DEBUG] DB_TLS_MODE: $DB_TLS_MODE"
+
 case "$DB_TYPE" in
   "mysql")
     export MYSQL_PWD="$DB_PASSWORD"
@@ -144,7 +191,7 @@ case "$DB_TYPE" in
     if [ -n "$DB_NAME" ]; then
       echo "[DEBUG] Command: $DUMP_CMD $DUMP_OPTIONS_MASKED -h $DB_HOST -P ${DB_PORT:-3306} -u $DB_USER $DB_NAME | gzip > $DUMP_FILE_GZ"
       echo "Executing $DUMP_CMD..."
-      if ! $DUMP_CMD $DUMP_OPTIONS -h "$DB_HOST" -P "${DB_PORT:-3306}" -u "$DB_USER" "$DB_NAME" | gzip > "$DUMP_FILE_GZ"; then
+      if ! $DUMP_CMD $DUMP_OPTIONS $DB_TLS_ARGS -h "$DB_HOST" -P "${DB_PORT:-3306}" -u "$DB_USER" "$DB_NAME" | gzip > "$DUMP_FILE_GZ"; then
         error_msg="$DUMP_CMD execution failed"
         echo "Error: $error_msg"
         notify_failure "$error_msg" "MySQL dump process failed - check database connectivity and credentials"
@@ -154,7 +201,7 @@ case "$DB_TYPE" in
     else
       echo "[DEBUG] Command: $DUMP_CMD $DUMP_OPTIONS_MASKED --all-databases -h $DB_HOST -P ${DB_PORT:-3306} -u $DB_USER | gzip > $DUMP_FILE_GZ"
       echo "Executing $DUMP_CMD (all databases)..."
-      if ! $DUMP_CMD $DUMP_OPTIONS --all-databases -h "$DB_HOST" -P "${DB_PORT:-3306}" -u "$DB_USER" | gzip > "$DUMP_FILE_GZ"; then
+      if ! $DUMP_CMD $DUMP_OPTIONS $DB_TLS_ARGS --all-databases -h "$DB_HOST" -P "${DB_PORT:-3306}" -u "$DB_USER" | gzip > "$DUMP_FILE_GZ"; then
         error_msg="$DUMP_CMD execution failed (all databases)"
         echo "Error: $error_msg"
         notify_failure "$error_msg" "MySQL full instance dump failed - check permissions and connectivity"
@@ -168,7 +215,7 @@ case "$DB_TYPE" in
     if [ -n "$DB_NAME" ]; then
       echo "[DEBUG] Command: mariadb-dump $DUMP_OPTIONS_MASKED -h $DB_HOST -P ${DB_PORT:-3306} -u $DB_USER $DB_NAME | gzip > $DUMP_FILE_GZ"
       echo "Executing mariadb-dump..."
-      if ! mariadb-dump $DUMP_OPTIONS -h "$DB_HOST" -P "${DB_PORT:-3306}" -u "$DB_USER" "$DB_NAME" | gzip > "$DUMP_FILE_GZ"; then
+      if ! mariadb-dump $DUMP_OPTIONS $DB_TLS_ARGS -h "$DB_HOST" -P "${DB_PORT:-3306}" -u "$DB_USER" "$DB_NAME" | gzip > "$DUMP_FILE_GZ"; then
         error_msg="mariadb-dump execution failed"
         echo "Error: $error_msg"
         notify_failure "$error_msg" "MariaDB dump process failed - check database connectivity and credentials"
@@ -178,7 +225,7 @@ case "$DB_TYPE" in
     else
       echo "[DEBUG] Command: mariadb-dump $DUMP_OPTIONS_MASKED --all-databases -h $DB_HOST -P ${DB_PORT:-3306} -u $DB_USER | gzip > $DUMP_FILE_GZ"
       echo "Executing mariadb-dump (all databases)..."
-      if ! mariadb-dump $DUMP_OPTIONS --all-databases -h "$DB_HOST" -P "${DB_PORT:-3306}" -u "$DB_USER" | gzip > "$DUMP_FILE_GZ"; then
+      if ! mariadb-dump $DUMP_OPTIONS $DB_TLS_ARGS --all-databases -h "$DB_HOST" -P "${DB_PORT:-3306}" -u "$DB_USER" | gzip > "$DUMP_FILE_GZ"; then
         error_msg="mariadb-dump execution failed (all databases)"
         echo "Error: $error_msg"
         notify_failure "$error_msg" "MariaDB full instance dump failed - check permissions and connectivity"
@@ -221,7 +268,7 @@ case "$DB_TYPE" in
     if [ -n "$DB_NAME" ]; then
       echo "[DEBUG] Command: mongodump $DUMP_OPTIONS_MASKED --host $DB_HOST --port ${DB_PORT:-27017} --username $DB_USER --config <file> --db $DB_NAME --archive --gzip > $DUMP_FILE_GZ"
       echo "Executing mongodump..."
-      if ! mongodump $DUMP_OPTIONS --host "$DB_HOST" --port "${DB_PORT:-27017}" --username "$DB_USER" --config "$MONGO_CFG" --db "$DB_NAME" --archive --gzip > "$DUMP_FILE_GZ"; then
+      if ! mongodump $DUMP_OPTIONS $DB_TLS_ARGS --host "$DB_HOST" --port "${DB_PORT:-27017}" --username "$DB_USER" --config "$MONGO_CFG" --db "$DB_NAME" --archive --gzip > "$DUMP_FILE_GZ"; then
         error_msg="mongodump execution failed"
         echo "Error: $error_msg"
         notify_failure "$error_msg" "MongoDB dump process failed - check database connectivity and credentials"
@@ -231,7 +278,7 @@ case "$DB_TYPE" in
     else
       echo "[DEBUG] Command: mongodump $DUMP_OPTIONS_MASKED --host $DB_HOST --port ${DB_PORT:-27017} --username $DB_USER --config <file> --archive --gzip > $DUMP_FILE_GZ"
       echo "Executing mongodump (all databases)..."
-      if ! mongodump $DUMP_OPTIONS --host "$DB_HOST" --port "${DB_PORT:-27017}" --username "$DB_USER" --config "$MONGO_CFG" --archive --gzip > "$DUMP_FILE_GZ"; then
+      if ! mongodump $DUMP_OPTIONS $DB_TLS_ARGS --host "$DB_HOST" --port "${DB_PORT:-27017}" --username "$DB_USER" --config "$MONGO_CFG" --archive --gzip > "$DUMP_FILE_GZ"; then
         error_msg="mongodump execution failed (all databases)"
         echo "Error: $error_msg"
         notify_failure "$error_msg" "MongoDB full instance dump failed - check permissions and connectivity"
@@ -319,6 +366,11 @@ if ! storage_upload "$DUMP_FILE_GZ" "$REMOTE_PATH"; then
 fi
 
 echo "Upload completed successfully"
+
+# Integrity sidecar (<object>.sha256), verified by the restore before anything is executed
+if ! storage_upload_checksum "$DUMP_FILE_GZ" "$REMOTE_PATH"; then
+  echo "Warning: failed to upload the SHA-256 checksum of $DISPLAY_PATH (the dump itself is stored)"
+fi
 
 rm "$DUMP_FILE_GZ"
 

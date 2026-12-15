@@ -659,6 +659,29 @@ notifications:
     notifyOnSuccess: false  # Only notify on failures by default
 ```
 
+## Encryption and integrity
+
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `DB_TLS_MODE` | `prefer` | TLS to the database: `disable`, `prefer` (client default, may be unencrypted), `require` (encrypted, certificate not verified), `verify-ca`, `verify-full`. PostgreSQL uses `PGSSLMODE`; MySQL/MariaDB `--ssl`/`--ssl-verify-server-cert`; MongoDB `--ssl` flags |
+| `DB_TLS_CA_FILE` | - | CA bundle (mounted file) used to verify the server certificate |
+| `S3_SSE` | bucket default | Server-side encryption of the uploads: `AES256` or `aws:kms` |
+| `S3_SSE_KMS_KEY_ID` | - | KMS key for `S3_SSE=aws:kms` (needs `kms:GenerateDataKey`/`kms:Decrypt` on the key) |
+| `SLACK_INCLUDE_DB_HOST` | `false` | Include the database host in Slack messages |
+| `RESTORE_REQUIRE_CHECKSUM` | `false` | Restore: refuse dumps without a `.sha256` sidecar |
+| `RESTORE_ON_ERROR_STOP` | `false` | Restore (PostgreSQL): stop at the first SQL error |
+
+- Every dump is uploaded with a `<object>.sha256` sidecar; retention deletes both. The restore downloads the
+  sidecar and **refuses** a dump whose hash does not match (dumps taken before the sidecar existed only warn,
+  unless `RESTORE_REQUIRE_CHECKSUM=true`). The sidecar lives in the same bucket: it detects corruption and
+  tampering by someone who cannot write it. Pair it with versioning + Object Lock on the bucket so that the
+  job identity cannot rewrite or delete history.
+- The restore never trusts shell commands inside a dump: MariaDB/MySQL dumps run with `--sandbox`, `psql` runs
+  with `--no-psqlrc`, and dumps from current `pg_dump` minors start with `\restrict` (blocks psql meta-commands).
+- ClickHouse over plain HTTP logs a warning: the password and the storage keys of the `BACKUP` statement are
+  not encrypted in transit. Prefer `CLICKHOUSE_SECURE=true` or `CLICKHOUSE_USE_SERVER_CREDENTIALS=true`.
+- `DB_TLS_MODE=disable|prefer` logs a warning. Use `verify-full` with a CA whenever the server supports TLS.
+
 ## How It Works
 
 1. **Client selection**: When the container starts, it reads `POSTGRES_VERSION` (or `MYSQL_VERSION` / `MARIADB_VERSION`, informational) and selects the matching client bundled in the image (`clickhouse` needs only `curl`)
