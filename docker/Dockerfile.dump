@@ -1,50 +1,46 @@
-ARG ALPINE_VERSION=3.21
-FROM alpine:$ALPINE_VERSION
+ARG ALPINE_VERSION=3.25
+FROM alpine:${ALPINE_VERSION}
+
+# Every database client available on this Alpine branch is installed at BUILD time, so the image is
+# scanned as it runs, the job needs no root and no egress to the Alpine mirrors, and the client
+# version cannot drift between runs. The client used at runtime is selected by db_clients.sh.
+# hadolint ignore=DL3018
+RUN set -eux; \
+    apk upgrade --no-cache; \
+    apk add --no-cache bash ca-certificates curl gzip jq rclone tzdata \
+        mariadb-client mariadb-connector-c mongodb-tools; \
+    for v in 13 14 15 16 17 18 19; do \
+        apk add --no-cache "postgresql${v}-client" 2>/dev/null || true; \
+    done; \
+    ls -d /usr/libexec/postgresql[0-9]* >/dev/null; \
+    addgroup -S -g 65532 dumpscript; \
+    adduser -S -D -H -u 65532 -G dumpscript -s /sbin/nologin dumpscript; \
+    mkdir -p /dumpscript; \
+    chown 65532:65532 /dumpscript
+
+LABEL org.opencontainers.image.title="dumpscript" \
+      org.opencontainers.image.description="Database dump tool (PostgreSQL, MySQL, MariaDB, MongoDB, ClickHouse) to S3-compatible storage and Azure Blob"
+
+COPY --chmod=0755 ./scripts/dump_db_to_s3.sh \
+                  ./scripts/db_clients.sh \
+                  ./scripts/remove_old_backups.sh \
+                  ./scripts/entrypoint_dump.sh \
+                  ./scripts/notify_slack.sh \
+                  ./scripts/s3_upload_with_refresh.sh \
+                  ./scripts/storage_utils.sh \
+                  ./scripts/clickhouse_backup.sh \
+                  /usr/local/bin/
 
 WORKDIR /dumpscript
 
-# Security updates for the base image (edge is pinned by digest, so fixes land here) + base tools
-RUN apk upgrade --no-cache && apk add --no-cache \
-    aws-cli \
-    rclone \
-    jq \
-    gzip \
-    bash \
-    tzdata \
-    curl
-
-ENV PATH="/usr/bin:${PATH}"
-
-# Add labels to identify the image
-LABEL org.opencontainers.image.title="dumpscript" \
-      org.opencontainers.image.description="Database dump tool with runtime configurable client versions"
-
-# Copiar scripts
-COPY ./scripts/dump_db_to_s3.sh /usr/local/bin/dump_db_to_s3.sh
-COPY ./scripts/install_db_clients.sh /usr/local/bin/install_db_clients.sh
-COPY ./scripts/remove_old_backups.sh /usr/local/bin/remove_old_backups.sh
-COPY ./scripts/entrypoint_dump.sh /usr/local/bin/entrypoint_dump.sh
-COPY ./scripts/notify_slack.sh /usr/local/bin/notify_slack.sh
-COPY ./scripts/s3_upload_with_refresh.sh /usr/local/bin/s3_upload_with_refresh.sh
-COPY ./scripts/storage_utils.sh /usr/local/bin/storage_utils.sh
-COPY ./scripts/aws_role_utils.sh /usr/local/bin/aws_role_utils.sh
-COPY ./scripts/clickhouse_backup.sh /usr/local/bin/clickhouse_backup.sh
-
-# Grant execution permissions
-RUN chmod +x /usr/local/bin/dump_db_to_s3.sh \
-    && chmod +x /usr/local/bin/install_db_clients.sh \
-    && chmod +x /usr/local/bin/remove_old_backups.sh \
-    && chmod +x /usr/local/bin/entrypoint_dump.sh \
-    && chmod +x /usr/local/bin/notify_slack.sh \
-    && chmod +x /usr/local/bin/s3_upload_with_refresh.sh \
-    && chmod +x /usr/local/bin/storage_utils.sh \
-    && chmod +x /usr/local/bin/aws_role_utils.sh \
-    && chmod +x /usr/local/bin/clickhouse_backup.sh
+# Numeric non-root user, so `runAsNonRoot: true` can be verified by the kubelet
+USER 65532:65532
 
 # Expects all variables to be set in the environment
 # DB_TYPE (mysql, mariadb, postgresql, mongodb or clickhouse), DB_HOST, DB_PORT, DB_USER, DB_PASSWORD
 # STORAGE_BACKEND ("s3" or "azure", default: "s3")
-# S3 backend: AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY, AWS_SESSION_TOKEN, AWS_ROLE_ARN, AWS_REGION, S3_BUCKET, S3_PREFIX
+# S3 backend: AWS_ACCESS_KEY_ID + AWS_SECRET_ACCESS_KEY, or the default AWS credential chain
+#             (IRSA / EKS Pod Identity), AWS_REGION, S3_BUCKET, S3_PREFIX
 # Azure backend: AZURE_STORAGE_ACCOUNT, AZURE_STORAGE_KEY or AZURE_STORAGE_SAS_TOKEN, AZURE_STORAGE_CONTAINER, AZURE_STORAGE_PREFIX
 # PERIODICITY, DUMP_OPTIONS (specific options for mysqldump, mariadb-dump or pg_dump; BACKUP SETTINGS for clickhouse)
 # clickhouse: CLICKHOUSE_SECURE, CLICKHOUSE_ARCHIVE_FORMAT, CLICKHOUSE_EXCLUDE_DATABASES, CLICKHOUSE_BACKUP_TIMEOUT (see scripts/clickhouse_backup.sh)

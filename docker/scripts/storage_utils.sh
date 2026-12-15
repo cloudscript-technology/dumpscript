@@ -7,7 +7,8 @@
 #   STORAGE_BACKEND - "s3" (default) or "azure"
 #
 # S3 backend variables:
-#   AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY - AWS credentials
+#   AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY - static credentials (optional: without them the default
+#     AWS chain is used - IRSA / EKS Pod Identity / instance profile)
 #   AWS_REGION - AWS region
 #   S3_BUCKET - S3 bucket name
 #   S3_PREFIX - S3 key prefix
@@ -30,7 +31,6 @@
 STORAGE_MAX_RETRIES=3
 STORAGE_INITIAL_BACKOFF=5
 STORAGE_MAX_BACKOFF=300
-STORAGE_CREDENTIAL_REFRESH_INTERVAL=2700  # 45 minutes
 
 # Tuning defaults
 STORAGE_UPLOAD_CUTOFF="${STORAGE_UPLOAD_CUTOFF:-200M}"
@@ -75,16 +75,30 @@ storage_get_prefix() {
 
 # Export credentials for rclone through environment variables instead of command-line
 # flags, so they never show up in /proc/<pid>/cmdline, `ps` or runtime-security argv logs.
-# Called right before every rclone invocation (credentials may have been refreshed).
+# Called right before every rclone invocation.
 _storage_export_credentials() {
     case "$(storage_get_backend)" in
         s3)
-            export RCLONE_S3_ACCESS_KEY_ID="${AWS_ACCESS_KEY_ID:-}"
-            export RCLONE_S3_SECRET_ACCESS_KEY="${AWS_SECRET_ACCESS_KEY:-}"
-            if [ -n "${AWS_SESSION_TOKEN:-}" ]; then
-                export RCLONE_S3_SESSION_TOKEN="$AWS_SESSION_TOKEN"
+            if [ -n "${AWS_ACCESS_KEY_ID:-}" ] && [ -n "${AWS_SECRET_ACCESS_KEY:-}" ]; then
+                # Static keys (S3-compatible providers, GCS HMAC, explicit AWS keys)
+                export RCLONE_S3_ENV_AUTH=false
+                export RCLONE_S3_ACCESS_KEY_ID="$AWS_ACCESS_KEY_ID"
+                export RCLONE_S3_SECRET_ACCESS_KEY="$AWS_SECRET_ACCESS_KEY"
+                if [ -n "${AWS_SESSION_TOKEN:-}" ]; then
+                    export RCLONE_S3_SESSION_TOKEN="$AWS_SESSION_TOKEN"
+                else
+                    unset RCLONE_S3_SESSION_TOKEN
+                fi
             else
-                unset RCLONE_S3_SESSION_TOKEN
+                # Default AWS credential chain: IRSA (AWS_ROLE_ARN + AWS_WEB_IDENTITY_TOKEN_FILE), EKS Pod
+                # Identity, instance profile. The SDK inside rclone assumes and refreshes the role itself, so
+                # no token or temporary key ever goes through the environment or the command line.
+                export RCLONE_S3_ENV_AUTH=true
+                unset RCLONE_S3_ACCESS_KEY_ID RCLONE_S3_SECRET_ACCESS_KEY RCLONE_S3_SESSION_TOKEN
+                if [ -n "${AWS_ROLE_ARN:-}" ] && [ -z "${AWS_WEB_IDENTITY_TOKEN_FILE:-}" ] \
+                   && [ -f /var/run/secrets/eks.amazonaws.com/serviceaccount/token ]; then
+                    export AWS_WEB_IDENTITY_TOKEN_FILE=/var/run/secrets/eks.amazonaws.com/serviceaccount/token
+                fi
             fi
             ;;
         azure)
@@ -236,55 +250,11 @@ storage_validate_file() {
     return 0
 }
 
-# Check if AWS credentials need refresh (for IRSA/STS)
-_storage_check_credential_expiry() {
-    if [ "$(storage_get_backend)" != "s3" ]; then
-        return 1  # No refresh needed for non-S3 backends
-    fi
-
-    if [ -n "$AWS_SESSION_TOKEN" ]; then
-        local current_time=$(date +%s)
-        local last_refresh_time=${STORAGE_LAST_CREDENTIAL_REFRESH:-0}
-        local time_since_refresh=$((current_time - last_refresh_time))
-
-        if [ $time_since_refresh -gt $STORAGE_CREDENTIAL_REFRESH_INTERVAL ]; then
-            storage_log "Credentials close to expiration, refreshing..."
-            return 0  # Needs refresh
-        fi
-    fi
-    return 1  # No refresh needed
-}
-
-# Refresh AWS credentials if needed
-_storage_refresh_credentials() {
-    local refresh_function="${1:-assume_aws_role}"
-
-    if [ "$(storage_get_backend)" != "s3" ]; then
-        return 0  # No refresh needed for non-S3 backends
-    fi
-
-    if command -v "$refresh_function" >/dev/null 2>&1; then
-        storage_log "Refreshing credentials using: $refresh_function"
-        if "$refresh_function"; then
-            export STORAGE_LAST_CREDENTIAL_REFRESH=$(date +%s)
-            storage_log "Credentials refreshed successfully"
-            return 0
-        else
-            storage_log "WARNING: Failed to refresh credentials"
-            return 1
-        fi
-    else
-        storage_log "WARNING: Refresh function not available: $refresh_function"
-        return 1
-    fi
-}
-
 # Upload a local file to remote storage
-# Usage: storage_upload <local_file> <remote_relative_path> [credential_refresh_function]
+# Usage: storage_upload <local_file> <remote_relative_path>
 storage_upload() {
     local file_path="$1"
     local remote_path="$2"
-    local refresh_function="${3:-}"
     local attempt=1
 
     if ! storage_validate_file "$file_path"; then
@@ -292,8 +262,6 @@ storage_upload() {
     fi
 
     local remote=$(_storage_remote_path "$remote_path")
-    # rclone copyto needs destination as a file path, so we use the directory + filename approach
-    # Actually rclone copyto copies file to exact remote path
     local rclone_flags=$(_storage_rclone_flags)
     local upload_flags=$(_storage_upload_flags)
     local file_size=$(stat -c%s "$file_path")
@@ -303,37 +271,9 @@ storage_upload() {
     storage_log "File: $file_path ($file_size bytes)"
     storage_log "Destination: $remote"
 
-    # Initialize credential refresh timestamp
-    export STORAGE_LAST_CREDENTIAL_REFRESH=$(date +%s)
-
-    # For very large files (>10GB), start background credential refresh
-    local refresh_pid=""
-    if [ "$file_size" -gt 10000000000 ] && [ -n "$refresh_function" ] && [ "$backend" = "s3" ]; then
-        storage_log "Very large file detected, starting background credential refresh"
-        (
-            while true; do
-                sleep 2400  # Refresh every 40 minutes
-                storage_log "Background credential refresh triggered"
-                _storage_refresh_credentials "$refresh_function" || true
-            done
-        ) &
-        refresh_pid=$!
-        storage_log "Background credential refresh started (PID: $refresh_pid)"
-    fi
-
     while [ $attempt -le $STORAGE_MAX_RETRIES ]; do
         storage_log "Upload attempt $attempt of $STORAGE_MAX_RETRIES"
 
-        # Check if we need credential refresh
-        if [ -n "$refresh_function" ]; then
-            if _storage_check_credential_expiry; then
-                _storage_refresh_credentials "$refresh_function" || true
-                # Rebuild flags after credential refresh
-                rclone_flags=$(_storage_rclone_flags)
-            fi
-        fi
-
-        # Execute rclone upload
         _storage_export_credentials
         # shellcheck disable=SC2086
         if rclone copyto "$file_path" "$remote" \
@@ -343,34 +283,18 @@ storage_upload() {
             $rclone_flags \
             $upload_flags; then
             storage_log "Upload completed successfully: $remote"
-            # Stop background refresh
-            if [ -n "$refresh_pid" ]; then
-                kill $refresh_pid 2>/dev/null || true
-            fi
             return 0
-        else
-            storage_log "Upload failed (attempt $attempt)"
         fi
+        storage_log "Upload failed (attempt $attempt)"
 
         if [ $attempt -lt $STORAGE_MAX_RETRIES ]; then
             local backoff=$(storage_calculate_backoff $attempt)
             storage_log "Waiting $backoff seconds before next attempt..."
             sleep $backoff
-
-            # Try credential refresh before next attempt
-            if [ -n "$refresh_function" ]; then
-                _storage_refresh_credentials "$refresh_function" || true
-                rclone_flags=$(_storage_rclone_flags)
-            fi
         fi
 
         attempt=$((attempt + 1))
     done
-
-    # Stop background refresh on failure
-    if [ -n "$refresh_pid" ]; then
-        kill $refresh_pid 2>/dev/null || true
-    fi
 
     storage_log "ERROR: Upload failed after $STORAGE_MAX_RETRIES attempts"
     return 1

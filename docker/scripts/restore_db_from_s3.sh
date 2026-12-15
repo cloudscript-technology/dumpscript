@@ -34,25 +34,7 @@ else
     exit 1
 fi
 
-# Source AWS utilities and assume role (S3 backend only)
-if [ "$(storage_get_backend)" = "s3" ]; then
-    export AWS_REGION
-    if [ -f "/usr/local/bin/aws_role_utils.sh" ]; then
-        . /usr/local/bin/aws_role_utils.sh
-    elif [ -f "$(dirname "$0")/aws_role_utils.sh" ]; then
-        . "$(dirname "$0")/aws_role_utils.sh"
-    else
-        echo "Warning: AWS role utilities not found. Role assumption may not work."
-    fi
-
-    if command -v assume_aws_role >/dev/null 2>&1; then
-        if ! assume_aws_role; then
-            echo "Warning: Failed to assume AWS role, continuing with existing credentials"
-        fi
-    else
-        echo "Warning: assume_aws_role function not available. Proceeding with default credentials."
-    fi
-fi
+# S3 credentials: static keys or the default AWS chain (IRSA / EKS Pod Identity), resolved by rclone
 
 echo "[DEBUG] DB_TYPE: $DB_TYPE"
 echo "[DEBUG] DB_HOST: $DB_HOST"

@@ -252,7 +252,11 @@ case "$(storage_get_backend)" in
         if [ "$CLICKHOUSE_USE_SERVER_CREDENTIALS" = "true" ]; then
             DESTINATION="S3($(sql_str "$S3_URL"))"
             DESTINATION_MASKED="S3('$S3_URL')"
-            [ -n "${AWS_ACCESS_KEY_ID:-}" ] || VERIFY_WITH_RCLONE=false
+            # The job can still list the bucket (verification + incremental base lookup) with static keys
+            # or with the default AWS chain (IRSA / EKS Pod Identity)
+            if [ -z "${AWS_ACCESS_KEY_ID:-}" ] && [ -z "${AWS_ROLE_ARN:-}" ] && [ -z "${AWS_CONTAINER_CREDENTIALS_FULL_URI:-}" ]; then
+                VERIFY_WITH_RCLONE=false
+            fi
         else
             if [ -n "${AWS_SESSION_TOKEN:-}" ]; then
                 fail "Temporary AWS credentials (AWS_SESSION_TOKEN / IRSA / AWS_ROLE_ARN) are not supported by ClickHouse S3 backups" \

@@ -45,17 +45,6 @@ else
     exit 1
 fi
 
-# Source AWS utilities for role assumption functionality (S3 backend only)
-if [ "$(storage_get_backend)" = "s3" ]; then
-    if [ -f "/usr/local/bin/aws_role_utils.sh" ]; then
-        . /usr/local/bin/aws_role_utils.sh
-    elif [ -f "$(dirname "$0")/aws_role_utils.sh" ]; then
-        . "$(dirname "$0")/aws_role_utils.sh"
-    else
-        echo "Warning: AWS role utilities not found. Role assumption may not work."
-    fi
-fi
-
 if [ -z "$DB_TYPE" ]; then
   error_msg="DB_TYPE must be specified (mysql, mariadb, postgresql, mongodb or clickhouse)"
   echo "Error: $error_msg"
@@ -84,17 +73,6 @@ mask_options() {
   printf '%s' "$1" | sed -E 's#://[^@[:space:]/]*@#://***@#g; s/(--?(password|pwd|passwd)[= ])[^[:space:]]+/\1***/g'
 }
 DUMP_OPTIONS_MASKED=$(mask_options "${DUMP_OPTIONS:-}")
-
-# Assume AWS role if AWS_ROLE_ARN is defined (initial authentication, S3 backend only)
-if [ "$(storage_get_backend)" = "s3" ]; then
-  if command -v assume_aws_role >/dev/null 2>&1; then
-    if ! assume_aws_role; then
-      echo "Warning: Failed to assume AWS role, continuing with existing credentials"
-    fi
-  else
-    echo "Warning: AWS role utilities not available; proceeding without assuming role"
-  fi
-fi
 
 # Create data structure for S3 path
 YEAR=$(date +%Y)
@@ -327,17 +305,12 @@ DISPLAY_PATH=$(storage_display_path "$REMOTE_PATH")
 echo "[DEBUG] REMOTE_PATH: $REMOTE_PATH"
 echo "[DEBUG] DISPLAY_PATH: $DISPLAY_PATH"
 
-# Upload using storage abstraction with automatic credential refresh
+# Upload using the storage abstraction (S3 credentials: static keys or the default AWS chain, e.g.
+# IRSA / EKS Pod Identity, refreshed by rclone itself)
 echo "Uploading to $(storage_get_backend) storage..."
 echo "Destination path: $DISPLAY_PATH"
 
-# Determine credential refresh function (S3 backend only)
-REFRESH_FUNC=""
-if [ "$(storage_get_backend)" = "s3" ] && command -v assume_aws_role >/dev/null 2>&1; then
-  REFRESH_FUNC="assume_aws_role"
-fi
-
-if ! storage_upload "$DUMP_FILE_GZ" "$REMOTE_PATH" "$REFRESH_FUNC"; then
+if ! storage_upload "$DUMP_FILE_GZ" "$REMOTE_PATH"; then
   error_msg="Failed to upload after multiple attempts"
   echo "Error: $error_msg"
   notify_failure "$error_msg" "Storage upload failed even after multiple retries - check storage permissions, network connectivity, and credentials"

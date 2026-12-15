@@ -9,7 +9,7 @@ set -o pipefail
 # Parameters:
 # $1 - local file for upload
 # $2 - S3 destination path (s3://bucket/path/file)
-# $3 - credential refresh function (optional)
+# $3 - ignored (kept for compatibility: credentials are refreshed by rclone itself)
 
 # Source storage utilities
 if [ -f "/usr/local/bin/storage_utils.sh" ]; then
@@ -21,21 +21,13 @@ else
     exit 1
 fi
 
-# Source AWS utilities if available
-if [ -f "/usr/local/bin/aws_role_utils.sh" ]; then
-    . /usr/local/bin/aws_role_utils.sh
-elif [ -f "$(dirname "$0")/aws_role_utils.sh" ]; then
-    . "$(dirname "$0")/aws_role_utils.sh"
-fi
-
 main() {
     local file_path="$1"
     local s3_path="$2"
-    local refresh_function="$3"
 
     if [ -z "$file_path" ] || [ -z "$s3_path" ]; then
-        echo "Usage: $0 <local_file> <s3_path> [refresh_function]"
-        echo "Example: $0 /tmp/dump.sql.gz s3://bucket/path/dump.sql.gz assume_aws_role"
+        echo "Usage: $0 <local_file> <s3_path>"
+        echo "Example: $0 /tmp/dump.sql.gz s3://bucket/path/dump.sql.gz"
         exit 1
     fi
 
@@ -51,7 +43,7 @@ main() {
     export S3_BUCKET="${bucket}"
     export STORAGE_BACKEND="s3"
 
-    storage_upload "$file_path" "$key" "$refresh_function"
+    storage_upload "$file_path" "$key"
 }
 
 # Execute main function if script is called directly

@@ -44,30 +44,29 @@ Example: `postgresql-dumps/daily/2025/03/24/dump_20250324_120000.sql.gz`
 
 ## Database Client Versions
 
+### Image variants and clients
+Every client is **installed at build time** (nothing is installed when the job runs), the image runs as
+the non-root user `65532` and needs no egress to the Alpine mirrors. Pick the variant by the server version:
+
+| Variant | PostgreSQL clients | MariaDB client (`mysqldump`/`mariadb-dump`) | MongoDB tools |
+|---------|--------------------|---------------------------------------------|---------------|
+| `vX.Y.Z-alpine-3-25` | 17, 18, 19 | 11.8 | 100.14 |
+| `vX.Y.Z-alpine-3-23` | 16, 17, 18 | 11.4 | 100.13 |
+
 ### PostgreSQL
-Supported versions: `13`, `14`, `15`, `16`, `17`, `18`
+`POSTGRES_VERSION` is the server major (default `16`). The job uses that client when the variant has it,
+otherwise the oldest **newer** client of the variant (a newer `pg_dump` reads older servers; the job logs a
+warning). A server newer than every client of the variant fails: use a variant with a newer base.
 
-**Version Availability by Alpine Base Image:**
-- **Alpine 3.20**: PostgreSQL versions `14`, `15`, `16`
-- **Alpine 3.21**: PostgreSQL versions `15`, `16`, `17`
-- **Alpine edge** (pinned): PostgreSQL versions `16`, `17`, `18`
-
-The client version should match your PostgreSQL server version to avoid compatibility issues like:
-```
-pg_dump: error: aborting because of server version mismatch
-pg_dump: detail: server version: 16.2; pg_dump version: 15.13
-```
+Restoring a dump taken by a newer `pg_dump` into an older server prints harmless errors for settings the
+server does not know (e.g. `unrecognized configuration parameter "transaction_timeout"` on PostgreSQL 16).
 
 ### MySQL/MariaDB
-Supported versions:
-- `5.7` - MySQL 5.7 (uses `mysqldump`; may use compatible MariaDB client if 5.7 client unavailable on base image)
-- `8.0` - MySQL 8.0 (uses `mysqldump`)
-- `10.11` - MariaDB 10.11 (default, uses `mariadb-dump`)
-- `11.4` - MariaDB 11.4 (uses `mariadb-dump`)
+Alpine ships the MariaDB client only: `mysqldump`/`mysql` are links to `mariadb-dump`/`mariadb`, which back up
+MySQL `5.7`/`8.0` and MariaDB servers. `MYSQL_VERSION` / `MARIADB_VERSION` are informational (logged).
 
 ### MongoDB Tools
-MongoDB backups use `mongodump`/`mongorestore` from MongoDB Database Tools.
-Tools are installed at runtime (no version pinning).
+MongoDB backups use `mongodump`/`mongorestore` from the MongoDB Database Tools of the variant.
 
 ### ClickHouse
 ClickHouse backups do not use a client binary. DumpScript sends a native
@@ -105,9 +104,9 @@ See [ClickHouse](#clickhouse-1) below for grants, network and restore.
 | `AWS_REGION` | Yes | AWS region |
 | `S3_BUCKET` | Yes | S3 bucket name |
 | `S3_PREFIX` | Yes | S3 key prefix for dumps |
-| `AWS_ACCESS_KEY_ID` | Yes* | AWS access key (*or use IRSA; `clickhouse` needs a static key, see below) |
+| `AWS_ACCESS_KEY_ID` | Yes* | AWS access key (*or leave both keys empty to use the default AWS chain: IRSA / EKS Pod Identity; `clickhouse` needs a static key, see below) |
 | `AWS_SECRET_ACCESS_KEY` | Yes* | AWS secret key (*or use IRSA) |
-| `AWS_ROLE_ARN` | No | AWS IAM role ARN for IRSA authentication |
+| `AWS_ROLE_ARN` | No | IAM role for IRSA (injected by the EKS pod identity webhook with `AWS_WEB_IDENTITY_TOKEN_FILE`); rclone assumes and refreshes it, no AWS CLI involved |
 | `AWS_S3_ENDPOINT_URL` | No | Custom S3 endpoint (for MinIO or S3-compatible storage) |
 
 #### Azure Backend Variables
@@ -662,9 +661,9 @@ notifications:
 
 ## How It Works
 
-1. **Runtime Installation**: When the container starts, it reads the `POSTGRES_VERSION`, `MYSQL_VERSION` or `MARIADB_VERSION` environment variables (`clickhouse` installs nothing: it only needs `curl`)
-2. **Dynamic Client Installation**: The appropriate database client is installed using Alpine's package manager
-3. **Version Verification**: The installation is verified and client version is logged
+1. **Client selection**: When the container starts, it reads `POSTGRES_VERSION` (or `MYSQL_VERSION` / `MARIADB_VERSION`, informational) and selects the matching client bundled in the image (`clickhouse` needs only `curl`)
+2. **No runtime installation**: All clients are installed at build time, so the container runs as non-root, works with a read-only root filesystem and needs no egress to the package mirrors
+3. **Version Verification**: The selected client version is logged
 4. **Database Operations**: The original dump/restore scripts are executed with the correct client version
 5. **Multiple Schedules**: Each database can have multiple backup schedules with different retention policies
 6. **Storage Upload**: The dump is uploaded to the configured storage backend using [rclone](https://rclone.org/), which handles multipart uploads, retries, and chunked transfers automatically. For `clickhouse` the **server** writes the archive to the bucket (`BACKUP ... TO S3()`/`AzureBlobStorage()` in `ASYNC` mode); the job polls `system.backups`, then confirms the object exists with rclone
@@ -677,7 +676,7 @@ notifications:
 - Values that could carry credentials (`DUMP_OPTIONS`, ClickHouse server errors) are masked before being logged.
 - `DB_NAME` (and ClickHouse database lists) are validated as plain identifiers; ClickHouse `DUMP_OPTIONS` must be `setting=value` pairs.
 - Retention runs only after a successful upload and always keeps the `RETENTION_MIN_KEEP` most recent objects, so a broken dump can never wipe the history.
-- Known gaps (see the security review in the repository issues/PRs): HTTP without TLS by default for ClickHouse (`CLICKHOUSE_SECURE=true` when the network is not trusted), restore trusts the archive content (`psql`/`mysql` meta-commands), dump image runs as root and installs clients at runtime.
+- Known gaps (see the security review in the repository issues/PRs): HTTP without TLS by default for ClickHouse (`CLICKHOUSE_SECURE=true` when the network is not trusted), restore trusts the archive content (`psql`/`mysql` meta-commands), dump identity can delete backups when it also runs the retention (prefer bucket lifecycle + Object Lock).
 
 ## Storage Requirements
 
@@ -776,7 +775,7 @@ docker build -t dumpscript-restore:latest -f docker/Dockerfile.restore .
 - `docker/scripts/restore_db_from_s3.sh` - Database restore script
 - `docker/scripts/clickhouse_backup.sh` - ClickHouse native (server-side) backup driver
 - `docker/scripts/storage_utils.sh` - Unified storage abstraction (S3 and Azure Blob Storage)
-- `docker/scripts/install_db_clients.sh` - Dynamic client installation script
+- `docker/scripts/db_clients.sh` - Database client selection (clients are installed at build time)
 - `docker/scripts/entrypoint_dump.sh` - Dump container entrypoint
 - `docker/scripts/entrypoint_restore.sh` - Restore container entrypoint
 - `docker/scripts/notify_slack.sh` - Slack notification script
