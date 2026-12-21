@@ -137,6 +137,7 @@ See [ClickHouse](#clickhouse-1) below for grants, network and restore.
 | `DB_PORT` | Database port (default: 5432 for PostgreSQL, 3306 for MySQL, 27017 for MongoDB, 8123 for ClickHouse HTTP) |
 | `DB_NAME` | Database name (if omitted, dumps all databases in the instance). Allowed characters: letters, digits, `_`, `.`, `-` — anything else is rejected (prevents SQL/connection-string/option injection) |
 | `RETENTION_MIN_KEEP` | Never delete the N most recent backups of the periodicity, whatever `RETENTION_DAYS` says (default: `1`) |
+| `MIN_DUMP_SIZE_BYTES` | Minimum size, in bytes, of the compressed dump (default: `0`, disabled). Below it the job fails (non-zero exit, Slack failure notification) and nothing is uploaded or rotated. Use it to catch "successful" empty dumps, e.g. a `mongodump` restricted to the `admin` database or a user without read permission. Pick a value well below the normal dump size of the database. Not applied to `clickhouse` |
 | `DUMP_OPTIONS` | Additional options for the dump command (e.g., `--authenticationDatabase=admin`). For `clickhouse` it is appended to the `BACKUP ... SETTINGS` clause (e.g. `allow_s3_native_copy=0, deduplicate_files=1`) |
 
 #### ClickHouse Options (optional, `DB_TYPE=clickhouse`)

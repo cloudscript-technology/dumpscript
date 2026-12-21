@@ -125,6 +125,17 @@ echo "[DEBUG] Container/Bucket: $(storage_get_container)"
 echo "[DEBUG] Prefix: $(storage_get_prefix)"
 echo "[DEBUG] PERIODICITY: $PERIODICITY"
 
+# Minimum size of the compressed dump, in bytes (0 = disabled). An "empty" dump of a database that
+# should hold data (e.g. mongodump of the admin database only, user without read permission) is a
+# few-KB .gz that would otherwise end as success. With a minimum set, the job fails instead.
+MIN_DUMP_SIZE_BYTES="${MIN_DUMP_SIZE_BYTES:-0}"
+if ! [[ "$MIN_DUMP_SIZE_BYTES" =~ ^[0-9]+$ ]]; then
+  error_msg="MIN_DUMP_SIZE_BYTES must be a non-negative integer (bytes), received: $MIN_DUMP_SIZE_BYTES"
+  echo "Error: $error_msg"
+  notify_failure "$error_msg" "Invalid minimum dump size configuration"
+  exit 1
+fi
+
 # Transport encryption to the database server.
 # DB_TLS_MODE: disable | prefer (default, unchanged behaviour) | require | verify-ca | verify-full
 # DB_TLS_CA_FILE: CA bundle (mounted file) to verify the server certificate
@@ -334,6 +345,13 @@ if ! gzip -t "$DUMP_FILE_GZ"; then
 fi
 
 DUMP_SIZE=$(stat -c%s "$DUMP_FILE_GZ")
+if [ "$MIN_DUMP_SIZE_BYTES" -gt 0 ] && [ "$DUMP_SIZE" -lt "$MIN_DUMP_SIZE_BYTES" ]; then
+  error_msg="Dump file is smaller than the minimum expected size ($DUMP_SIZE < $MIN_DUMP_SIZE_BYTES bytes)"
+  echo "Error: $error_msg"
+  notify_failure "$error_msg" "Dump looks empty or incomplete - check credentials, permissions and DB_NAME"
+  rm -f "$DUMP_FILE_GZ"
+  exit 1
+fi
 echo "Dump file created successfully. Size: $DUMP_SIZE bytes"
 echo "[DEBUG] File location details:"
 echo "[DEBUG] - File name: $DUMP_FILE_GZ"
